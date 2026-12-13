@@ -54,7 +54,7 @@ func (a API) refund(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &cmd) {
 		return
 	}
-	result, err := a.service.Refund(cmd.OperationID, cmd.OrderID)
+	result, err := a.service.Refund(r.Context(), cmd.OperationID, cmd.OrderID)
 	a.writeResult(w, result, err)
 }
 func (a API) writeResult(w http.ResponseWriter, result Result, err error) {

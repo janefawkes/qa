@@ -43,3 +43,20 @@ func TestAPIMapsMissingOrderToNotFound(t *testing.T) {
 		t.Fatalf("got %d: %s", response.Code, response.Body.String())
 	}
 }
+
+func TestAPISuccessfulRedemption(t *testing.T) {
+	s := NewService(fakeOrders{
+		"purchase": {ID: "purchase", UserID: "u1", TotalAmount: 2000, Status: "SUCCESS"},
+		"pay":      {ID: "pay", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"},
+	})
+	h := NewAPI(s)
+	request := httptest.NewRequest(http.MethodPost, "/accruals", strings.NewReader(`{"operationId":"a1","orderId":"purchase"}`))
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	request = httptest.NewRequest(http.MethodPost, "/redemptions", strings.NewReader(`{"operationId":"r1","orderId":"pay","amount":100}`))
+	response = httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"balance":0`) {
+		t.Fatalf("got %d: %s", response.Code, response.Body.String())
+	}
+}

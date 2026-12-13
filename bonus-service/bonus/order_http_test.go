@@ -60,3 +60,12 @@ func TestHTTPOrderClientMapsProviderErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestHTTPOrderClientMapsUnavailableProvider(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer server.Close()
+	_, err := (HTTPOrderClient{BaseURL: server.URL}).GetOrder(context.Background(), "o1")
+	if !errors.Is(err, ErrOrderUnavailable) {
+		t.Fatalf("got %v", err)
+	}
+}

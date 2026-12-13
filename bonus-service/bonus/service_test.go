@@ -70,17 +70,84 @@ func TestRedeemChecksLimitAndBalance(t *testing.T) {
 }
 
 func TestRefundCancelsAccrualOnlyOnce(t *testing.T) {
-	s := NewService(fakeOrders{"o1": {ID: "o1", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"}})
+	orders := fakeOrders{"o1": {ID: "o1", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"}}
+	s := NewService(orders)
 	if _, err := s.Accrue(context.Background(), "a1", "o1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Refund("f1", "o1"); err != nil {
+	orders["o1"] = Order{ID: "o1", UserID: "u1", TotalAmount: 1000, Status: "REFUNDED"}
+	if _, err := s.Refund(context.Background(), "f1", "o1"); err != nil {
 		t.Fatal(err)
 	}
 	if s.Balance("u1") != 0 {
 		t.Fatal("refund did not cancel balance")
 	}
-	if _, err := s.Refund("f2", "o1"); !errors.Is(err, ErrAlreadyRefunded) {
+	if _, err := s.Refund(context.Background(), "f2", "o1"); !errors.Is(err, ErrAlreadyRefunded) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestRefundNeverMakesBalanceNegative(t *testing.T) {
+	orders := fakeOrders{
+		"purchase": {ID: "purchase", UserID: "u1", TotalAmount: 2000, Status: "SUCCESS"},
+		"pay":      {ID: "pay", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"},
+		"next":     {ID: "next", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"},
+	}
+	s := NewService(orders)
+	if _, err := s.Accrue(context.Background(), "a1", "purchase"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Redeem(context.Background(), "r1", "pay", 100); err != nil {
+		t.Fatal(err)
+	}
+	orders["purchase"] = Order{ID: "purchase", UserID: "u1", TotalAmount: 2000, Status: "REFUNDED"}
+	if _, err := s.Refund(context.Background(), "f1", "purchase"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Balance("u1"); got != 0 {
+		t.Fatalf("balance = %d, want 0", got)
+	}
+	if result, err := s.Accrue(context.Background(), "a2", "next"); err != nil || result.Amount != 0 || s.Balance("u1") != 0 {
+		t.Fatalf("result=%+v err=%v balance=%d", result, err, s.Balance("u1"))
+	}
+}
+
+func TestRefundRequiresRefundedOrder(t *testing.T) {
+	s := NewService(fakeOrders{"o1": {ID: "o1", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"}})
+	if _, err := s.Accrue(context.Background(), "a1", "o1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Refund(context.Background(), "f1", "o1"); !errors.Is(err, ErrOrderNotRefunded) {
+		t.Fatalf("got %v", err)
+	}
+	if s.Balance("u1") != 50 {
+		t.Fatal("failed refund changed balance")
+	}
+}
+
+func TestAccrualCannotBeRepeatedForOrderWithNewOperationID(t *testing.T) {
+	s := NewService(fakeOrders{"o1": {ID: "o1", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"}})
+	if _, err := s.Accrue(context.Background(), "a1", "o1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Accrue(context.Background(), "a2", "o1"); !errors.Is(err, ErrAccrualExists) {
+		t.Fatalf("got %v", err)
+	}
+	if s.Balance("u1") != 50 {
+		t.Fatal("duplicate accrual changed balance")
+	}
+}
+
+func TestRedeemCountsExistingBonusPaymentTowardLimit(t *testing.T) {
+	orders := fakeOrders{
+		"purchase": {ID: "purchase", UserID: "u1", TotalAmount: 4000, Status: "SUCCESS"},
+		"pay":      {ID: "pay", UserID: "u1", TotalAmount: 1000, BonusPaid: 200, Status: "SUCCESS"},
+	}
+	s := NewService(orders)
+	if _, err := s.Accrue(context.Background(), "a1", "purchase"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Redeem(context.Background(), "r1", "pay", 101); !errors.Is(err, ErrBonusLimit) {
 		t.Fatalf("got %v", err)
 	}
 }

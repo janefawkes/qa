@@ -15,6 +15,8 @@ var (
 	ErrInsufficient     = errors.New("insufficient bonus balance")
 	ErrNoAccrual        = errors.New("no accrual exists for order")
 	ErrAlreadyRefunded  = errors.New("accrual for order is already refunded")
+	ErrOrderNotRefunded = errors.New("order is not refunded")
+	ErrAccrualExists    = errors.New("accrual for order already exists")
 	ErrOrderNotFound    = errors.New("order not found")
 	ErrOrderUnavailable = errors.New("order service unavailable")
 	ErrOrderBadResponse = errors.New("invalid response from order service")
@@ -51,12 +53,13 @@ type Service struct {
 	orders     OrderClient
 	mu         sync.Mutex
 	balances   map[string]int64
+	debts      map[string]int64
 	operations map[string]operation
 	accruals   map[string]*accrual
 }
 
 func NewService(orders OrderClient) *Service {
-	return &Service{orders: orders, balances: make(map[string]int64), operations: make(map[string]operation), accruals: make(map[string]*accrual)}
+	return &Service{orders: orders, balances: make(map[string]int64), debts: make(map[string]int64), operations: make(map[string]operation), accruals: make(map[string]*accrual)}
 }
 func (s *Service) Balance(userID string) int64 {
 	s.mu.Lock()
@@ -83,9 +86,12 @@ func (s *Service) Accrue(ctx context.Context, operationID, orderID string) (Resu
 	if order.Status != "SUCCESS" {
 		return Result{}, ErrOrderNotSuccess
 	}
+	if _, exists := s.accruals[order.ID]; exists {
+		return Result{}, ErrAccrualExists
+	}
 	amount := (order.TotalAmount - order.BonusPaid) * 5 / 100
-	s.balances[order.UserID] += amount
-	result := s.save(operationID, amount, s.balances[order.UserID])
+	credited := s.applyDebt(order.UserID, amount)
+	result := s.save(operationID, credited, s.balances[order.UserID])
 	s.accruals[order.ID] = &accrual{userID: order.UserID, amount: amount}
 	return result, nil
 }
@@ -112,7 +118,7 @@ func (s *Service) Redeem(ctx context.Context, operationID, orderID string, amoun
 	if order.Status != "SUCCESS" {
 		return Result{}, ErrOrderNotSuccess
 	}
-	if amount > order.TotalAmount*30/100 {
+	if amount+order.BonusPaid > order.TotalAmount*30/100 {
 		return Result{}, ErrBonusLimit
 	}
 	if amount > s.balances[order.UserID] {
@@ -122,7 +128,7 @@ func (s *Service) Redeem(ctx context.Context, operationID, orderID string, amoun
 	return s.save(operationID, amount, s.balances[order.UserID]), nil
 }
 
-func (s *Service) Refund(operationID, orderID string) (Result, error) {
+func (s *Service) Refund(ctx context.Context, operationID, orderID string) (Result, error) {
 	if operationID == "" {
 		return Result{}, ErrInvalidOperation
 	}
@@ -131,6 +137,16 @@ func (s *Service) Refund(operationID, orderID string) (Result, error) {
 	if result, ok := s.replay(operationID); ok {
 		return result, nil
 	}
+	order, err := s.orders.GetOrder(ctx, orderID)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := validOrder(order); err != nil {
+		return Result{}, err
+	}
+	if order.Status != "REFUNDED" {
+		return Result{}, ErrOrderNotRefunded
+	}
 	entry, ok := s.accruals[orderID]
 	if !ok {
 		return Result{}, ErrNoAccrual
@@ -138,9 +154,27 @@ func (s *Service) Refund(operationID, orderID string) (Result, error) {
 	if entry.refunded {
 		return Result{}, ErrAlreadyRefunded
 	}
-	s.balances[entry.userID] -= entry.amount
+	if s.balances[entry.userID] >= entry.amount {
+		s.balances[entry.userID] -= entry.amount
+	} else {
+		s.debts[entry.userID] += entry.amount - s.balances[entry.userID]
+		s.balances[entry.userID] = 0
+	}
 	entry.refunded = true
 	return s.save(operationID, entry.amount, s.balances[entry.userID]), nil
+}
+
+// applyDebt offsets any bonus debt created when a returned order's bonuses
+// have already been spent. It returns the amount that actually reaches balance.
+func (s *Service) applyDebt(userID string, amount int64) int64 {
+	if s.debts[userID] >= amount {
+		s.debts[userID] -= amount
+		return 0
+	}
+	amount -= s.debts[userID]
+	s.debts[userID] = 0
+	s.balances[userID] += amount
+	return amount
 }
 
 func validOrder(order Order) error {
