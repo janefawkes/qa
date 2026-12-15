@@ -87,7 +87,7 @@ func TestRefundCancelsAccrualOnlyOnce(t *testing.T) {
 	}
 }
 
-func TestRefundNeverMakesBalanceNegative(t *testing.T) {
+func TestRefundMakesSpentBonusesVisibleAsNegativeBalance(t *testing.T) {
 	orders := fakeOrders{
 		"purchase": {ID: "purchase", UserID: "u1", TotalAmount: 2000, Status: "SUCCESS"},
 		"pay":      {ID: "pay", UserID: "u1", TotalAmount: 1000, Status: "SUCCESS"},
@@ -104,10 +104,10 @@ func TestRefundNeverMakesBalanceNegative(t *testing.T) {
 	if _, err := s.Refund(context.Background(), "f1", "purchase"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.Balance("u1"); got != 0 {
-		t.Fatalf("balance = %d, want 0", got)
+	if got := s.Balance("u1"); got != -100 {
+		t.Fatalf("balance = %d, want -100", got)
 	}
-	if result, err := s.Accrue(context.Background(), "a2", "next"); err != nil || result.Amount != 0 || s.Balance("u1") != 0 {
+	if result, err := s.Accrue(context.Background(), "a2", "next"); err != nil || result.Amount != 50 || s.Balance("u1") != -50 {
 		t.Fatalf("result=%+v err=%v balance=%d", result, err, s.Balance("u1"))
 	}
 }

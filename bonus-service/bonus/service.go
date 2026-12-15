@@ -53,13 +53,12 @@ type Service struct {
 	orders     OrderClient
 	mu         sync.Mutex
 	balances   map[string]int64
-	debts      map[string]int64
 	operations map[string]operation
 	accruals   map[string]*accrual
 }
 
 func NewService(orders OrderClient) *Service {
-	return &Service{orders: orders, balances: make(map[string]int64), debts: make(map[string]int64), operations: make(map[string]operation), accruals: make(map[string]*accrual)}
+	return &Service{orders: orders, balances: make(map[string]int64), operations: make(map[string]operation), accruals: make(map[string]*accrual)}
 }
 func (s *Service) Balance(userID string) int64 {
 	s.mu.Lock()
@@ -90,8 +89,8 @@ func (s *Service) Accrue(ctx context.Context, operationID, orderID string) (Resu
 		return Result{}, ErrAccrualExists
 	}
 	amount := (order.TotalAmount - order.BonusPaid) * 5 / 100
-	credited := s.applyDebt(order.UserID, amount)
-	result := s.save(operationID, credited, s.balances[order.UserID])
+	s.balances[order.UserID] += amount
+	result := s.save(operationID, amount, s.balances[order.UserID])
 	s.accruals[order.ID] = &accrual{userID: order.UserID, amount: amount}
 	return result, nil
 }
@@ -154,27 +153,9 @@ func (s *Service) Refund(ctx context.Context, operationID, orderID string) (Resu
 	if entry.refunded {
 		return Result{}, ErrAlreadyRefunded
 	}
-	if s.balances[entry.userID] >= entry.amount {
-		s.balances[entry.userID] -= entry.amount
-	} else {
-		s.debts[entry.userID] += entry.amount - s.balances[entry.userID]
-		s.balances[entry.userID] = 0
-	}
+	s.balances[entry.userID] -= entry.amount
 	entry.refunded = true
 	return s.save(operationID, entry.amount, s.balances[entry.userID]), nil
-}
-
-// applyDebt offsets any bonus debt created when a returned order's bonuses
-// have already been spent. It returns the amount that actually reaches balance.
-func (s *Service) applyDebt(userID string, amount int64) int64 {
-	if s.debts[userID] >= amount {
-		s.debts[userID] -= amount
-		return 0
-	}
-	amount -= s.debts[userID]
-	s.debts[userID] = 0
-	s.balances[userID] += amount
-	return amount
 }
 
 func validOrder(order Order) error {

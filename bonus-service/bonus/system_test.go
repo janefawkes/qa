@@ -45,13 +45,13 @@ func TestSystemPurchaseRedeemRefundWithHTTPOrderService(t *testing.T) {
 	if got := post("/refunds", `{"operationId":"f1","orderId":"purchase"}`); got != http.StatusOK {
 		t.Fatalf("refund = %d", got)
 	}
-	if balance := service.Balance("u1"); balance != 0 {
-		t.Fatalf("balance = %d, want 0", balance)
+	if balance := service.Balance("u1"); balance != -100 {
+		t.Fatalf("balance = %d, want -100", balance)
 	}
 	if _, err := service.Accrue(context.Background(), "a1", "purchase"); err != nil {
 		t.Fatal(err)
 	}
-	if balance := service.Balance("u1"); balance != 0 {
+	if balance := service.Balance("u1"); balance != -100 {
 		t.Fatalf("replay changed balance to %d", balance)
 	}
 }
